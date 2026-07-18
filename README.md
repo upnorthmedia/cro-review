@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/upnorthmedia/cro-review/main/instal
 curl -fsSL https://raw.githubusercontent.com/upnorthmedia/cro-review/main/install.sh | bash -s -- --codex
 ```
 
-Or clone / [grab the zip](cro-review-1.1.0.zip) and run `./install.sh`.
+Or clone / [grab the zip](cro-review-1.2.0.zip) and run `./install.sh`.
 
 For screenshots and PDF output (optional — degrades gracefully without):
 
@@ -87,7 +87,7 @@ Restart Claude Code so the agents register, then:
 
 **Why this architecture.** Research and judgment are separated: the five agents return *raw structured findings* under a fixed template, and the synthesis session acts as an editor with veto power. Seeing all five outputs side by side, it catches contradictions no single agent can (two agents reporting different stats for the same claim) and has killed real false positives in practice by re-checking raw HTML before publishing. Parallel fan-out keeps wall-clock time near the slowest single agent (~3–6 min).
 
-> **Codex CLI note:** Codex has no subagent runtime, so the installer places a merged single-prompt edition ([`codex/cro-review.md`](codex/cro-review.md) — orchestrator + all five agent specs inlined) at `~/.codex/prompts/cro-review.md`. Same review, sequential execution.
+> **Codex CLI note:** the installer places a self-contained skill edition ([`codex/cro-review/SKILL.md`](codex/cro-review/SKILL.md) — orchestrator + all five agent specs inlined) at `~/.agents/skills/cro-review/`. Codex runs the five analyses as parallel subagents (`multi_agent`); invoke with `$cro-review <url>` or just ask for a CRO review. Falls back to sequential inline execution if subagents are unavailable.
 
 ## The Evidence Contract
 
@@ -174,12 +174,14 @@ The converter bootstraps its own venv (python-docx + playwright) next to itself 
 
 ```
 install.sh                                  one-command installer (local or curl-piped)
+requirements.txt                            screenshot-capture dependencies
 skills/cro-review/SKILL.md                  orchestrator (invoked by /cro-review)
 skills/cro-review/scripts/convert_report.py md → docx/pdf converter
 agents/                                     the five specialist agents (Claude Code)
-codex/cro-review.md                         merged single-prompt edition (Codex CLI)
+codex/cro-review/SKILL.md                   merged skill edition (Codex CLI, parallel subagents)
 vendor/seo-scripts/                         screenshot capture (Playwright, SSRF-safe)
-cro-review-1.1.0.zip                        everything above, zipped
+tests/                                      converter, emulation, packaging tests
+cro-review-1.2.0.zip                        everything above, zipped
 ```
 
 ## Known Limitations
@@ -190,6 +192,7 @@ cro-review-1.1.0.zip                        everything above, zipped
 
 ## Changelog
 
+- **1.2.0** — Codex edition repackaged as an Agent Skill (`~/.agents/skills/`) running the five analyses as **parallel subagents** (custom prompts are deprecated upstream); converter rebuilt on markdown-it-py (clickable links, embedded screenshots, nested lists, soft-wrap merging); real mobile/tablet device emulation in screenshot capture (UA, touch, `is_mobile`); `requirements.txt` ships the previously undeclared `requests` dependency; skill frontmatter corrected (`user-invocable`, 0-based args); test suite added (converter output fidelity, emulation, packaging consistency).
 - **1.1.0** — Research-grounded heuristics (~65, sourced) in all five agents; calibration + banned-generics guardrails; PXL-style prioritization and finding-type tags; screenshot filename collision fixed; one-command installer with Codex CLI support.
 - **1.0.0** — Initial release: five agents, orchestrator skill, screenshot capture, md/docx/pdf output.
 

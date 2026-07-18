@@ -1,24 +1,36 @@
-# /cro-review — Full CRO Analysis (Codex CLI single-prompt edition)
+---
+name: cro-review
+description: >
+  Full CRO (conversion rate optimization) review with parallel subagent
+  delegation. Runs five specialist analyses — brand identity, voice, products,
+  personas, quick wins — against a live brand URL, then synthesizes one
+  evidence-based report. Use when the user says "CRO review", "conversion
+  audit", "review this brand for CRO", or provides a marketing site URL and
+  asks for conversion feedback.
+---
 
-> This environment has no subagent runtime: run the five specialist analyses
-> INLINE and SEQUENTIALLY, each strictly following its specification in the
-> 'Agent Specifications' section below, then synthesize. Everything else in
-> the orchestrator applies unchanged.
+# CRO Review — Full Conversion Analysis (Codex edition)
 
+> Run the five specialist analyses as **parallel subagents** — spawn five
+> subagents simultaneously, one per specification in the 'Agent
+> Specifications' section below, and collect their results. Each subagent
+> must strictly follow its spec. Synthesis happens in the root thread.
+> If subagent spawning is unavailable in this environment, run the five
+> analyses inline and sequentially instead, and note the fallback in the
+> report's Limitations.
 
-# CRO Review — Full Conversion Analysis
-
-**Invocation:** `/cro-review <url>` or `/cro-review <url> <optional context> [--format md|docx|pdf]`
+**Invocation:** `$cro-review <url>` (skill mention), or ask for a full CRO
+review of a URL — optionally with context and `--format md|docx|pdf`.
 
 Runs a multi-agent conversion review of a **live brand site**, then synthesizes a
-single markdown report. Subagents fetch real pages; the main session (Fable)
+single markdown report. Subagents fetch real pages; the root thread
 deduplicates, resolves conflicts, and cuts weak or unevidenced claims.
 
 ## Arguments
 
 | Arg | Required | Description |
 |-----|----------|-------------|
-| `$1` / URL | Yes | Brand root URL (homepage or primary marketing domain) |
+| URL (first argument) | Yes | Brand root URL (homepage or primary marketing domain) |
 | Optional context | No | ICP hints, primary conversion goal, known issues, competitor notes — treated as hypotheses to verify, not facts |
 | `--format` | No | Output format: `md` (default), `docx`, or `pdf`. Also honor natural-language asks ("as a PDF") without the flag. |
 
@@ -39,9 +51,9 @@ and mobile layout cannot be judged from HTML alone. Before spawning agents,
 capture shared baseline screenshots into `screenshots/` in the working directory:
 
 ```bash
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output screenshots --viewport desktop
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output screenshots --viewport mobile
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output screenshots --viewport desktop --full
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output screenshots --viewport desktop
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output screenshots --viewport mobile
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output screenshots --viewport desktop --full
 ```
 
 - Default (no `--full`) captures the true above-the-fold viewport; `--full` captures the whole page
@@ -74,21 +86,21 @@ Instructions:
 - Fetch and analyze the live site. Do not invent brand, product, or copy details.
 - View the baseline desktop + mobile screenshots with the Read tool before
   drawing visual conclusions; capture additional pages you analyze with:
-  python3 ~/.codex/cro-review/scripts/capture_screenshot.py <page-url> --output <screenshot dir> --viewport mobile|desktop [--full]
+  python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <page-url> --output <screenshot dir> --viewport mobile|desktop [--full]
 - Return raw structured findings in your specified output format.
 - Every issue needs URL + quoted copy or concrete observation; visual findings
   cite the screenshot filename and viewport.
 - Include a Limitations section.
 ```
 
-If the Agent tool / subagent runtime is unavailable, run the five analyses
-**inline sequentially** using the same prompts and output contracts from
-the agent specifications appended below, then continue to synthesis. Note the fallback in
-the report.
+If subagent spawning is unavailable, run the five analyses **inline
+sequentially** using the same prompts and output contracts from the agent
+specifications appended below, then continue to synthesis. Note the fallback
+in the report.
 
-### 4. Main session synthesis (Fable)
+### 4. Root-thread synthesis
 
-After all five return, the **main session** — not another subagent — must:
+After all five return, the **root thread** — not another subagent — must:
 
 1. **Read all five outputs in full**
 2. **Deduplicate** — merge repeated findings (e.g. weak CTA called out by voice +
@@ -121,17 +133,17 @@ of truth. If `--format docx` or `--format pdf` was requested (or the user asked
 in natural language), convert it:
 
 ```bash
-python3 ~/.codex/cro-review/scripts/convert_report.py CRO-REVIEW-<domain>-<date>.md --format docx|pdf
+python3 ~/.agents/skills/cro-review/scripts/convert_report.py CRO-REVIEW-<domain>-<date>.md --format docx|pdf
 ```
 
 The script is self-contained: on first run it bootstraps its own venv
-(python-docx + playwright) next to itself — this can take a minute; later runs
-are instant. It writes the converted file alongside the markdown (same name,
-new extension) and prints the output path. If conversion fails, deliver the
-markdown and report the error — do not silently drop the requested format.
+(python-docx, playwright, markdown-it-py) next to itself — this can take a
+minute; later runs are instant. It writes the converted file alongside the
+markdown (same name, new extension) and prints the output path. If conversion
+fails, deliver the markdown and report the error — do not silently drop the
+requested format.
 
-Tell the user the **absolute path** to the saved file(s) when done, and send
-the requested-format file with SendUserFile.
+Tell the user the **absolute path** to the saved file(s) when done.
 
 ## Report Structure
 
@@ -220,7 +232,7 @@ Numbered detail under the table for the top items if helpful.
 |----------|--------|
 | URL unreachable | Do not spawn a full parallel suite. Report the fetch error. Ask user to verify URL. |
 | One subagent fails | Synthesize from successful agents; list the failed agent and error under Limitations |
-| Two+ subagents fail | Partial report; recommend re-running `/cro-review` on the URL |
+| Two+ subagents fail | Partial report; recommend re-running the CRO review on the URL |
 | Site is empty SPA shell | Note JS limitation; still synthesize from extractable text; lower confidence in Executive Summary |
 | Screenshot capture fails | Proceed HTML-only; mark all visual/above-fold/mobile claims as source-limited under Limitations |
 | User context contradicts site | Prefer site evidence; note the contradiction briefly |
@@ -248,9 +260,9 @@ Specifications appended below (no separate files needed):
 - `cro-personas`
 - `cro-quick-wins`
 
-All use `model: claude-opus-4-8` for deep research. Do not modify SEO agents or skills as part of this workflow.
+Do not modify SEO agents or skills as part of this workflow.
 
-**Dependency:** screenshot capture reuses `~/.codex/cro-review/scripts/capture_screenshot.py`
+**Dependency:** screenshot capture reuses `~/.agents/skills/cro-review/scripts/capture_screenshot.py`
 (Playwright + chromium, desktop/mobile/tablet presets, SSRF-safe). If the seo
 skill or Playwright is absent, the review degrades gracefully to HTML-only.
 
@@ -377,7 +389,7 @@ mobile captures — view them with the Read tool before making visual claims.
 Capture any additional page you analyze:
 
 ```bash
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
 ```
 
 Default captures the true above-the-fold viewport (desktop 1920×1080, mobile
@@ -574,7 +586,7 @@ inferring from HTML order, and (b) read copy baked into images that WebFetch
 cannot extract. Capture any additional page you analyze:
 
 ```bash
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
 ```
 
 Cite visual findings as `(screenshot: <filename>, <viewport>)`. If capture
@@ -778,7 +790,7 @@ and whether trust elements are visually near the CTA. Capture the PDP and pricin
 pages you audit:
 
 ```bash
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
 ```
 
 Cite visual findings as `(screenshot: <filename>, <viewport>)`. If capture
@@ -951,7 +963,7 @@ targeting-conflict finding. Capture additional pages if imagery matters to a
 persona claim:
 
 ```bash
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
 ```
 
 Cite visual evidence as `(screenshot: <filename>, <viewport>)`. If capture
@@ -1159,7 +1171,7 @@ mobile captures — view them with the Read tool before the above-the-fold and
 mobile audits. Capture every page you audit:
 
 ```bash
-python3 ~/.codex/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
+python3 ~/.agents/skills/cro-review/scripts/capture_screenshot.py <url> --output <screenshot dir, or ./screenshots> --viewport desktop|mobile [--full]
 ```
 
 Default captures the true above-the-fold viewport (desktop 1920×1080, mobile
