@@ -7,14 +7,17 @@ Usage:
     python3 convert_report.py REPORT.md --format pdf [--output OUT_PATH]
 
 Dependencies are self-contained: on first run the script creates a venv next
-to itself (scripts/venv) with python-docx and playwright, then re-executes
-inside it. PDF rendering uses headless Chromium (shared ms-playwright cache).
+to itself (scripts/venv) with its dependencies, then re-executes inside it.
+Markdown is parsed with markdown-it-py (CommonMark + tables + linkify), so
+links are clickable, local images are embedded, and nested lists survive.
+PDF rendering uses headless Chromium (shared ms-playwright cache).
 """
 
 from __future__ import annotations
 
 import argparse
-import html
+import base64
+import mimetypes
 import os
 import re
 import subprocess
@@ -22,86 +25,90 @@ import sys
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 VENV_PY = os.path.join(SCRIPTS_DIR, "venv", "bin", "python")
+DEPS = ("python-docx", "playwright", "markdown-it-py", "linkify-it-py")
+DEPS_MARKER = os.path.join(SCRIPTS_DIR, "venv", ".deps")
 
 ACCENT_HEX = "1F4E3D"  # deep green
 ZEBRA_HEX = "F2F5F3"
+LINK_HEX = "0563C1"
 
 
 def ensure_venv() -> None:
-    """Re-exec inside the skill-local venv, bootstrapping it on first run."""
+    """Re-exec inside the skill-local venv, bootstrapping it on first run.
+
+    The .deps marker records the installed dependency list so an existing
+    venv is upgraded in place when DEPS changes.
+    """
     # Compare unresolved paths: venv pythons are symlinks to the base
     # interpreter, so realpath() would falsely report "already in venv"
     if os.path.abspath(sys.executable) == VENV_PY or sys.prefix == os.path.dirname(os.path.dirname(VENV_PY)):
         return
-    if not os.path.exists(VENV_PY):
-        print("First run: creating venv and installing python-docx + playwright...")
+    want = "\n".join(DEPS)
+    have = ""
+    if os.path.exists(DEPS_MARKER):
+        with open(DEPS_MARKER, encoding="utf-8") as f:
+            have = f.read()
+    if not os.path.exists(VENV_PY) or have != want:
+        print("Bootstrapping venv (python-docx, playwright, markdown-it-py)...")
         venv_dir = os.path.dirname(os.path.dirname(VENV_PY))
-        subprocess.check_call([sys.executable, "-m", "venv", venv_dir])
-        subprocess.check_call([VENV_PY, "-m", "pip", "-q", "install", "python-docx", "playwright"])
+        if not os.path.exists(VENV_PY):
+            subprocess.check_call([sys.executable, "-m", "venv", venv_dir])
+        subprocess.check_call([VENV_PY, "-m", "pip", "-q", "install", *DEPS])
         # No-op if the matching Chromium build is already in the shared cache
         subprocess.check_call([VENV_PY, "-m", "playwright", "install", "chromium"])
+        with open(DEPS_MARKER, "w", encoding="utf-8") as f:
+            f.write(want)
     os.execv(VENV_PY, [VENV_PY, os.path.abspath(__file__)] + sys.argv[1:])
 
 
 # ---------------------------------------------------------------- parsing
 
-INLINE = re.compile(r"(\*\*.+?\*\*|\*.+?\*|`.+?`)")
-TABLE_SEP = re.compile(r"\|[\s\-:|]+\|")
+def _parser():
+    from markdown_it import MarkdownIt
+
+    return MarkdownIt("commonmark", {"linkify": True}).enable("table").enable("linkify")
 
 
-def parse_blocks(text: str) -> list[tuple]:
-    """Markdown -> [(kind, payload)]; kinds: title, meta, h1..h3, bullet,
-    bullet2, number, table (list of row-cell-lists), para."""
-    blocks: list[tuple] = []
-    lines = text.splitlines()
-    i = 0
-    title_seen = False
-    while i < len(lines):
-        stripped = lines[i].strip()
-        if not stripped or stripped == "---":
-            i += 1
-            continue
-        if stripped.startswith("|"):
-            rows = []
-            while i < len(lines) and lines[i].strip().startswith("|"):
-                row = lines[i].strip()
-                if not TABLE_SEP.fullmatch(row):
-                    rows.append([c.strip() for c in row.strip("|").split("|")])
-                i += 1
-            blocks.append(("table", rows))
-            continue
-        if stripped.startswith("# ") and not title_seen:
-            blocks.append(("title", stripped[2:]))
-            title_seen = True
-            i += 1
-            while i < len(lines) and lines[i].strip().startswith("**"):
-                blocks.append(("meta", lines[i].strip()))
-                i += 1
-            continue
-        for prefix, kind in (("# ", "h1"), ("## ", "h1"), ("### ", "h2"), ("#### ", "h3")):
-            if stripped.startswith(prefix):
-                blocks.append((kind, stripped[len(prefix):]))
-                break
-        else:
-            m = re.match(r"^(\s*)- (.*)$", lines[i])
-            if m:
-                blocks.append(("bullet2" if m.group(1) else "bullet", m.group(2)))
-            elif re.match(r"^\d+\.\s+", stripped):
-                blocks.append(("number", re.sub(r"^\d+\.\s+", "", stripped)))
-            else:
-                blocks.append(("para", stripped))
-        i += 1
-    return blocks
+def _resolve_image(src: str, base_dir: str) -> str | None:
+    """Local filesystem path for an image src, or None for remote/missing."""
+    if re.match(r"^(https?:|data:)", src):
+        return None
+    path = src if os.path.isabs(src) else os.path.join(base_dir, src)
+    return path if os.path.isfile(path) else None
+
+
+def _embed_image_src(src: str, base_dir: str) -> str:
+    """Inline a local image as a data URI so the rendered page is hermetic."""
+    path = _resolve_image(src, base_dir)
+    if not path:
+        return src
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    with open(path, "rb") as f:
+        return f"data:{mime};base64,{base64.b64encode(f.read()).decode()}"
+
+
+def markdown_to_html_body(text: str, base_dir: str = "") -> str:
+    """Render markdown to the HTML body used for PDF output."""
+    md = _parser()
+    tokens = md.parse(text)
+    for tok in tokens:
+        if tok.type == "inline" and tok.children:
+            for child in tok.children:
+                if child.type == "image":
+                    child.attrSet("src", _embed_image_src(child.attrGet("src") or "", base_dir))
+    return md.renderer.render(tokens, md.options, {})
 
 
 # ---------------------------------------------------------------- docx
 
-def emit_docx(blocks: list[tuple], out_path: str) -> None:
+def emit_docx(md_text: str, base_dir: str, out_path: str) -> None:
     from docx import Document
     from docx.shared import Pt, Inches, RGBColor
     from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
+    from markdown_it.tree import SyntaxTreeNode
 
     accent = RGBColor.from_string(ACCENT_HEX)
     doc = Document()
@@ -127,20 +134,71 @@ def emit_docx(blocks: list[tuple], out_path: str) -> None:
         sec.top_margin = sec.bottom_margin = Inches(0.8)
         sec.left_margin = sec.right_margin = Inches(0.9)
 
-    def add_runs(par, text):
-        for part in INLINE.split(text):
-            if not part:
-                continue
-            if part.startswith("**") and part.endswith("**"):
-                par.add_run(part[2:-2]).bold = True
-            elif part.startswith("*") and part.endswith("*") and len(part) > 2:
-                par.add_run(part[1:-1]).italic = True
-            elif part.startswith("`") and part.endswith("`"):
-                r = par.add_run(part[1:-1])
+    max_img_width = Inches(6.3)
+
+    def cap_width(picture):
+        if picture.width > max_img_width:
+            scale = max_img_width / picture.width
+            picture.height = int(picture.height * scale)
+            picture.width = max_img_width
+
+    def add_hyperlink(par, url, text):
+        r_id = par.part.relate_to(url, RT.HYPERLINK, is_external=True)
+        link = OxmlElement("w:hyperlink")
+        link.set(qn("r:id"), r_id)
+        run = OxmlElement("w:r")
+        rpr = OxmlElement("w:rPr")
+        color = OxmlElement("w:color")
+        color.set(qn("w:val"), LINK_HEX)
+        rpr.append(color)
+        underline = OxmlElement("w:u")
+        underline.set(qn("w:val"), "single")
+        rpr.append(underline)
+        run.append(rpr)
+        t = OxmlElement("w:t")
+        t.set(qn("xml:space"), "preserve")
+        t.text = text
+        run.append(t)
+        link.append(run)
+        par._p.append(link)
+
+    def plain_text(nodes) -> str:
+        parts = []
+        for n in nodes:
+            if n.type in ("text", "code_inline"):
+                parts.append(n.content)
+            elif n.type in ("softbreak", "hardbreak"):
+                parts.append(" ")
+            elif n.children:
+                parts.append(plain_text(n.children))
+        return "".join(parts)
+
+    def add_inline(par, nodes, bold=False, italic=False):
+        for n in nodes:
+            if n.type == "text":
+                r = par.add_run(n.content)
+                r.bold = bold or None
+                r.italic = italic or None
+            elif n.type == "strong":
+                add_inline(par, n.children, True, italic)
+            elif n.type == "em":
+                add_inline(par, n.children, bold, True)
+            elif n.type == "code_inline":
+                r = par.add_run(n.content)
                 r.font.name = "Consolas"
                 r.font.size = Pt(9.5)
-            else:
-                par.add_run(part)
+            elif n.type == "link":
+                add_hyperlink(par, n.attrs.get("href", ""), plain_text(n.children))
+            elif n.type == "image":
+                path = _resolve_image(n.attrs.get("src", ""), base_dir)
+                if path:
+                    cap_width(par.add_run().add_picture(path))
+                else:
+                    par.add_run(f"[image: {plain_text(n.children) or n.attrs.get('src', '')}]")
+            elif n.type in ("softbreak", "hardbreak"):
+                par.add_run(" ")
+            elif n.children:
+                add_inline(par, n.children, bold, italic)
 
     def shade(cell, fill):
         shd = OxmlElement("w:shd")
@@ -148,76 +206,114 @@ def emit_docx(blocks: list[tuple], out_path: str) -> None:
         shd.set(qn("w:fill"), fill)
         cell._tc.get_or_add_tcPr().append(shd)
 
-    for kind, payload in blocks:
-        if kind == "title":
-            doc.add_paragraph(payload, style="Title")
-        elif kind == "meta":
-            p = doc.add_paragraph()
-            add_runs(p, payload)
-            for r in p.runs:
-                r.font.size = Pt(10)
-                r.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
-            p.paragraph_format.space_after = Pt(2)
-        elif kind in ("h1", "h2", "h3"):
-            doc.add_paragraph(payload, style=f"Heading {kind[1]}")
-        elif kind in ("bullet", "bullet2"):
-            p = doc.add_paragraph(style="List Bullet" if kind == "bullet" else "List Bullet 2")
-            add_runs(p, payload)
-            p.paragraph_format.space_after = Pt(3)
-        elif kind == "number":
-            p = doc.add_paragraph(style="List Number")
-            add_runs(p, payload)
-            p.paragraph_format.space_after = Pt(3)
-        elif kind == "table":
-            ncols = max(len(r) for r in payload)
-            table = doc.add_table(rows=len(payload), cols=ncols)
-            table.style = "Table Grid"
-            table.alignment = WD_TABLE_ALIGNMENT.LEFT
-            for ri, row in enumerate(payload):
-                for ci in range(ncols):
-                    cell = table.cell(ri, ci)
-                    par = cell.paragraphs[0]
-                    par.paragraph_format.space_after = Pt(2)
-                    add_runs(par, row[ci] if ci < len(row) else "")
+    BULLET_STYLES = ("List Bullet", "List Bullet 2", "List Bullet 3")
+    NUMBER_STYLES = ("List Number", "List Number 2", "List Number 3")
+
+    def render_list(node, depth):
+        styles = NUMBER_STYLES if node.type == "ordered_list" else BULLET_STYLES
+        style = styles[min(depth, len(styles) - 1)]
+        for item in node.children:
+            for child in item.children:
+                if child.type in ("bullet_list", "ordered_list"):
+                    render_list(child, depth + 1)
+                elif child.type == "paragraph":
+                    p = doc.add_paragraph(style=style)
+                    add_inline(p, child.children[0].children if child.children else [])
+                    p.paragraph_format.space_after = Pt(3)
+
+    def render_table(node):
+        rows = [tr.children for section in node.children for tr in section.children]
+        if not rows:
+            return
+        ncols = max(len(r) for r in rows)
+        table = doc.add_table(rows=len(rows), cols=ncols)
+        table.style = "Table Grid"
+        table.alignment = WD_TABLE_ALIGNMENT.LEFT
+        for ri, row in enumerate(rows):
+            for ci in range(ncols):
+                cell = table.cell(ri, ci)
+                par = cell.paragraphs[0]
+                par.paragraph_format.space_after = Pt(2)
+                if ci < len(row) and row[ci].children:
+                    add_inline(par, row[ci].children[0].children)
+                for r in par.runs:
+                    r.font.size = Pt(9.5)
+                if ri == 0:
+                    shade(cell, ACCENT_HEX)
                     for r in par.runs:
-                        r.font.size = Pt(9.5)
-                    if ri == 0:
-                        shade(cell, ACCENT_HEX)
-                        for r in par.runs:
-                            r.font.bold = True
-                            r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-                    elif ri % 2 == 0:
-                        shade(cell, ZEBRA_HEX)
-            doc.add_paragraph().paragraph_format.space_after = Pt(0)
-        else:
+                        r.font.bold = True
+                        r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+                elif ri % 2 == 0:
+                    shade(cell, ZEBRA_HEX)
+        doc.add_paragraph().paragraph_format.space_after = Pt(0)
+
+    md = _parser()
+    tree = SyntaxTreeNode(md.parse(md_text))
+
+    title_seen = False
+    in_meta = False  # bold-led paragraphs right after the title (URL/Date lines)
+    for node in tree.children:
+        if node.type == "heading":
+            inline = node.children[0].children if node.children else []
+            if node.tag == "h1" and not title_seen:
+                p = doc.add_paragraph(style="Title")
+                add_inline(p, inline)
+                title_seen = True
+                in_meta = True
+                continue
+            in_meta = False
+            level = {"h1": 1, "h2": 1, "h3": 2, "h4": 3}.get(node.tag, 3)
+            p = doc.add_paragraph(style=f"Heading {level}")
+            add_inline(p, inline)
+        elif node.type == "paragraph":
+            inline = node.children[0].children if node.children else []
+            if len(inline) == 1 and inline[0].type == "image":
+                path = _resolve_image(inline[0].attrs.get("src", ""), base_dir)
+                if path:
+                    cap_width(doc.add_picture(path))
+                    continue
             p = doc.add_paragraph()
-            add_runs(p, payload)
+            add_inline(p, inline)
+            if in_meta and inline and inline[0].type == "strong":
+                for r in p.runs:
+                    r.font.size = Pt(10)
+                    r.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
+                p.paragraph_format.space_after = Pt(2)
+            else:
+                in_meta = False
+        elif node.type in ("bullet_list", "ordered_list"):
+            in_meta = False
+            render_list(node, 0)
+        elif node.type == "table":
+            in_meta = False
+            render_table(node)
+        elif node.type in ("fence", "code_block"):
+            in_meta = False
+            for line in node.content.rstrip("\n").split("\n"):
+                p = doc.add_paragraph()
+                r = p.add_run(line)
+                r.font.name = "Consolas"
+                r.font.size = Pt(9)
+                p.paragraph_format.space_after = Pt(0)
+        elif node.type == "blockquote":
+            in_meta = False
+            for child in node.children:
+                if child.type == "paragraph":
+                    p = doc.add_paragraph()
+                    add_inline(p, child.children[0].children if child.children else [])
+                    p.paragraph_format.left_indent = Inches(0.3)
+                    for r in p.runs:
+                        r.italic = True
     doc.save(out_path)
 
 
 # ---------------------------------------------------------------- pdf
 
-def inline_html(text: str) -> str:
-    out = []
-    for part in INLINE.split(text):
-        if not part:
-            continue
-        if part.startswith("**") and part.endswith("**"):
-            out.append(f"<strong>{html.escape(part[2:-2])}</strong>")
-        elif part.startswith("*") and part.endswith("*") and len(part) > 2:
-            out.append(f"<em>{html.escape(part[1:-1])}</em>")
-        elif part.startswith("`") and part.endswith("`"):
-            out.append(f"<code>{html.escape(part[1:-1])}</code>")
-        else:
-            out.append(html.escape(part))
-    return "".join(out)
-
-
 CSS = f"""
 body {{ font-family: -apple-system, 'Helvetica Neue', Arial, sans-serif;
        font-size: 10.5pt; line-height: 1.45; color: #222; }}
-h1.title {{ font-size: 24pt; color: #{ACCENT_HEX}; margin: 0 0 4pt; }}
-p.meta {{ color: #595959; font-size: 9.5pt; margin: 0 0 2pt; }}
+h1 {{ font-size: 24pt; color: #{ACCENT_HEX}; margin: 0 0 4pt; }}
+h1 + p, h1 + p + p, h1 + p + p + p {{ color: #595959; font-size: 9.5pt; margin: 0 0 2pt; }}
 h2 {{ font-size: 15pt; color: #{ACCENT_HEX}; margin: 18pt 0 5pt;
      border-bottom: 1.5pt solid #{ACCENT_HEX}; padding-bottom: 2pt;
      page-break-after: avoid; }}
@@ -225,6 +321,9 @@ h3 {{ font-size: 12pt; color: #{ACCENT_HEX}; margin: 12pt 0 4pt; page-break-afte
 h4 {{ font-size: 10.5pt; color: #{ACCENT_HEX}; margin: 9pt 0 3pt; page-break-after: avoid; }}
 p, li {{ margin: 0 0 5pt; }}
 ul, ol {{ margin: 0 0 6pt; padding-left: 18pt; }}
+li > ul, li > ol {{ margin-bottom: 0; }}
+a {{ color: #{LINK_HEX}; }}
+img {{ max-width: 100%; }}
 table {{ border-collapse: collapse; width: 100%; margin: 4pt 0 10pt;
         font-size: 9pt; page-break-inside: avoid; }}
 th {{ background: #{ACCENT_HEX}; color: #fff; text-align: left; }}
@@ -232,53 +331,17 @@ th, td {{ border: 0.75pt solid #b9c4be; padding: 3.5pt 5pt; vertical-align: top;
 tr:nth-child(odd) td {{ background: #{ZEBRA_HEX}; }}
 code {{ font-family: Menlo, Consolas, monospace; font-size: 9pt;
        background: #eef1ef; padding: 0 2pt; border-radius: 2pt; }}
+pre {{ font-family: Menlo, Consolas, monospace; font-size: 9pt;
+      background: #eef1ef; padding: 6pt; border-radius: 3pt;
+      white-space: pre-wrap; }}
 """
 
 
-def emit_pdf(blocks: list[tuple], out_path: str) -> None:
+def emit_pdf(md_text: str, base_dir: str, out_path: str) -> None:
     from playwright.sync_api import sync_playwright
 
-    body: list[str] = []
-    list_open = None  # None | "ul" | "ol"
-
-    def close_list():
-        nonlocal list_open
-        if list_open:
-            body.append(f"</{list_open}>")
-            list_open = None
-
-    for kind, payload in blocks:
-        if kind in ("bullet", "bullet2", "number"):
-            want = "ol" if kind == "number" else "ul"
-            if list_open != want:
-                close_list()
-                body.append(f"<{want}>")
-                list_open = want
-            body.append(f"<li>{inline_html(payload)}</li>")
-            continue
-        close_list()
-        if kind == "title":
-            body.append(f"<h1 class='title'>{inline_html(payload)}</h1>")
-        elif kind == "meta":
-            body.append(f"<p class='meta'>{inline_html(payload)}</p>")
-        elif kind == "h1":
-            body.append(f"<h2>{inline_html(payload)}</h2>")
-        elif kind == "h2":
-            body.append(f"<h3>{inline_html(payload)}</h3>")
-        elif kind == "h3":
-            body.append(f"<h4>{inline_html(payload)}</h4>")
-        elif kind == "table":
-            rows_html = []
-            for ri, row in enumerate(payload):
-                tag = "th" if ri == 0 else "td"
-                cells = "".join(f"<{tag}>{inline_html(c)}</{tag}>" for c in row)
-                rows_html.append(f"<tr>{cells}</tr>")
-            body.append("<table>" + "".join(rows_html) + "</table>")
-        else:
-            body.append(f"<p>{inline_html(payload)}</p>")
-    close_list()
-
-    page_html = f"<!doctype html><html><head><meta charset='utf-8'><style>{CSS}</style></head><body>{''.join(body)}</body></html>"
+    body = markdown_to_html_body(md_text, base_dir)
+    page_html = f"<!doctype html><html><head><meta charset='utf-8'><style>{CSS}</style></head><body>{body}</body></html>"
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
@@ -308,12 +371,13 @@ def main() -> int:
     out = os.path.abspath(args.output) if args.output else re.sub(r"\.md$", "", src) + f".{args.format}"
 
     with open(src, encoding="utf-8") as f:
-        blocks = parse_blocks(f.read())
+        md_text = f.read()
+    base_dir = os.path.dirname(src)
 
     if args.format == "docx":
-        emit_docx(blocks, out)
+        emit_docx(md_text, base_dir, out)
     else:
-        emit_pdf(blocks, out)
+        emit_pdf(md_text, base_dir, out)
     print(out)
     return 0
 
