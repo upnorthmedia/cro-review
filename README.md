@@ -29,8 +29,12 @@ Or clone / [grab the zip](cro-review-1.1.0.zip) and run `./install.sh`.
 For screenshots and PDF output (optional — degrades gracefully without):
 
 ```bash
-pip install playwright && playwright install chromium
+pip install -r requirements.txt && playwright install chromium
 ```
+
+(`requirements.txt` = `requests` + `playwright`; the screenshot capturer's
+SSRF-safety module needs `requests` even though page fetching happens in
+Chromium.)
 
 Restart Claude Code so the agents register, then:
 

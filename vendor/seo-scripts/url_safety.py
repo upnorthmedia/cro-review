@@ -81,7 +81,7 @@ try:
 except ImportError as exc:  # pragma: no cover - hard dependency
     raise RuntimeError(
         "scripts/url_safety.py requires the 'requests' package. "
-        "Install with: pip install -r requirements.txt"
+        "Install with: pip install requests"
     ) from exc
 
 

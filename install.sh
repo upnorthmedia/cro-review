@@ -70,5 +70,5 @@ case "$TARGET" in
   *) echo "Usage: ./install.sh [--claude|--codex]" >&2; exit 1 ;;
 esac
 
-echo "==> Optional runtime for screenshots/PDF: pip install playwright && playwright install chromium"
-echo "    (without Playwright the review degrades gracefully to HTML-only)"
+echo "==> Optional runtime for screenshots/PDF: pip install requests playwright && playwright install chromium"
+echo "    (without these the review degrades gracefully to HTML-only)"
