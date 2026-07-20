@@ -41,17 +41,18 @@ install_claude() {
 }
 
 install_codex() {
-  local root="$HOME/.codex"
+  # Codex discovers skills in ~/.agents/skills (custom prompts are deprecated).
+  # The skill runs the five analyses as parallel subagents and needs its
+  # scripts inside the skill directory.
+  local root="$HOME/.agents/skills/cro-review"
   echo "==> Installing for Codex CLI ($root)"
-  mkdir -p "$root/prompts" "$root/cro-review/scripts"
-  cp "$PKG_DIR/codex/cro-review.md" "$root/prompts/cro-review.md"
-  # Codex has no subagent runtime; the prompt runs the five analyses inline and
-  # needs the scripts at a stable path.
+  mkdir -p "$root/scripts"
+  cp "$PKG_DIR/codex/cro-review/SKILL.md" "$root/SKILL.md"
   cp "$PKG_DIR"/vendor/seo-scripts/capture_screenshot.py \
      "$PKG_DIR"/vendor/seo-scripts/url_safety.py \
      "$PKG_DIR/skills/cro-review/scripts/convert_report.py" \
-     "$root/cro-review/scripts/"
-  echo "    done. Run: /cro-review <url>  (analyses run sequentially — no subagent runtime)"
+     "$root/scripts/"
+  echo "    done. Run: \$cro-review <url>  (or just ask Codex for a CRO review of the URL)"
 }
 
 found=0
@@ -70,5 +71,5 @@ case "$TARGET" in
   *) echo "Usage: ./install.sh [--claude|--codex]" >&2; exit 1 ;;
 esac
 
-echo "==> Optional runtime for screenshots/PDF: pip install playwright && playwright install chromium"
-echo "    (without Playwright the review degrades gracefully to HTML-only)"
+echo "==> Optional runtime for screenshots/PDF: pip install requests playwright && playwright install chromium"
+echo "    (without these the review degrades gracefully to HTML-only)"

@@ -1,0 +1,4 @@
+# Screenshot capture (vendor/seo-scripts): SSRF-safe fetch + browser capture.
+# After installing, run: playwright install chromium
+requests>=2.31
+playwright>=1.45

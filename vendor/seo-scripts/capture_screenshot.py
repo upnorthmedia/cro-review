@@ -50,6 +50,47 @@ VIEWPORTS = {
     "mobile": {"width": 375, "height": 812},
 }
 
+# Touch viewports must emulate the whole device — UA, touch events, and
+# is_mobile (visual viewport / meta-viewport handling) — or sites that
+# adapt on device capability render their desktop variant into a narrow
+# window and the screenshot misrepresents the real mobile experience.
+DEVICE_EMULATION = {
+    "mobile": {
+        "device_scale_factor": 2,
+        "is_mobile": True,
+        "has_touch": True,
+        "user_agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 "
+            "Mobile/15E148 Safari/604.1"
+        ),
+    },
+    "tablet": {
+        "device_scale_factor": 2,
+        "is_mobile": True,
+        "has_touch": True,
+        "user_agent": (
+            "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 "
+            "Mobile/15E148 Safari/604.1"
+        ),
+    },
+}
+
+
+def browser_context_kwargs(viewport: str) -> dict:
+    """Playwright browser context kwargs for a viewport preset.
+
+    Raises KeyError for unknown presets.
+    """
+    vp = VIEWPORTS[viewport]
+    kwargs = {
+        "viewport": {"width": vp["width"], "height": vp["height"]},
+        "device_scale_factor": 1,
+    }
+    kwargs.update(DEVICE_EMULATION.get(viewport, {}))
+    return kwargs
+
 
 def normalize_url(url: str) -> tuple[str, ParseResult]:
     """Normalize URL and return (url, parsed_url).
@@ -119,16 +160,12 @@ def capture_screenshot(
         result["error"] = f"url_safety: {e}"
         return result
 
-    vp = VIEWPORTS[viewport]
     route_handler = make_safe_playwright_route_handler()
 
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(
-                viewport={"width": vp["width"], "height": vp["height"]},
-                device_scale_factor=2 if viewport == "mobile" else 1,
-            )
+            context = browser.new_context(**browser_context_kwargs(viewport))
             page = context.new_page()
 
             # Defence in depth: abort any subresource that lands on a

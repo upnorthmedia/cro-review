@@ -7,11 +7,11 @@ description: >
   user says "CRO review", "conversion audit", "review this brand for CRO", "full CRO
   analysis", "conversion rate optimization review", or provides a marketing site URL
   and asks for conversion feedback across brand, messaging, offers, and personas.
-user-invokable: true
+user-invocable: true
 argument-hint: "<url> [optional context] [--format md|docx|pdf]"
 license: MIT
 metadata:
-  version: "1.0.0"
+  version: "1.2.0"
   category: cro
 ---
 
@@ -27,7 +27,7 @@ deduplicates, resolves conflicts, and cuts weak or unevidenced claims.
 
 | Arg | Required | Description |
 |-----|----------|-------------|
-| `$1` / URL | Yes | Brand root URL (homepage or primary marketing domain) |
+| `$0` / URL | Yes | Brand root URL (homepage or primary marketing domain) — first argument |
 | Optional context | No | ICP hints, primary conversion goal, known issues, competitor notes — treated as hypotheses to verify, not facts |
 | `--format` | No | Output format: `md` (default), `docx`, or `pdf`. Also honor natural-language asks ("as a PDF") without the flag. |
 
@@ -134,8 +134,9 @@ python3 ~/.claude/skills/cro-review/scripts/convert_report.py CRO-REVIEW-<domain
 ```
 
 The script is self-contained: on first run it bootstraps its own venv
-(python-docx + playwright) next to itself — this can take a minute; later runs
-are instant. It writes the converted file alongside the markdown (same name,
+(python-docx, playwright, markdown-it-py) next to itself — this can take a
+minute; later runs are instant. Links come out clickable and local screenshot
+images referenced in the markdown are embedded in the docx/pdf. It writes the converted file alongside the markdown (same name,
 new extension) and prints the output path. If conversion fails, deliver the
 markdown and report the error — do not silently drop the requested format.
 
