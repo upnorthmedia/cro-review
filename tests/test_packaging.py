@@ -82,6 +82,12 @@ class Installer(unittest.TestCase):
         self.assertNotIn("no subagent runtime", self.installer.lower())
 
 
+class RepositoryHygiene(unittest.TestCase):
+    def test_private_journal_is_ignored(self):
+        gitignore = read(".gitignore").splitlines()
+        self.assertIn(".private-journal/", gitignore)
+
+
 class Readme(unittest.TestCase):
     def test_no_stale_codex_subagent_claim(self):
         self.assertNotIn("no subagent runtime", read("README.md").lower())

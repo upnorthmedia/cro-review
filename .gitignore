@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 skills/cro-review/scripts/venv/
 .venv-test/
+.private-journal/
